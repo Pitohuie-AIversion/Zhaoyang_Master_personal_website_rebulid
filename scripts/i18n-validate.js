@@ -45,14 +45,15 @@ function validateJSONStructure() {
     console.log(`⚠️  中文缺失键 (${missingInZh.length}):`);
     console.log(missingInZh.slice(0, 50).join('\n'));
   }
-  if (missingInEn.length === 0 && missingInZh.length === 0) {
-    console.log('✅ en/zh 键集合一致');
-  }
+  const matches = missingInEn.length === 0 && missingInZh.length === 0;
+  if (matches) console.log('✅ en/zh 键集合一致');
+  return matches;
 }
 
-function scanHardcodedText() {
+async function scanHardcodedText() {
+  const { default: ts } = await import('typescript');
   const srcDir = path.join(process.cwd(), 'src');
-  const exts = new Set(['.tsx', '.ts', '.jsx', '.js']);
+  const exts = new Set(['.tsx', '.jsx', '.js']);
   const suspicious = [];
 
   function walk(dir) {
@@ -62,41 +63,44 @@ function scanHardcodedText() {
         walk(full);
       } else if (exts.has(path.extname(entry.name))) {
         const content = fs.readFileSync(full, 'utf8');
-        const lines = content.split(/\r?\n/);
-        for (let i = 0; i < lines.length; i++) {
-          const line = lines[i];
-          const regex = />\s*([^<{][^<]{1,})\s*</g;
-          let m;
-          while ((m = regex.exec(line)) !== null) {
-            const text = m[1].trim();
-            if (text.length < 2 || /^[\d\s\-_.,!@#$%^&*()+={}|\\:;"'<>?/~`]*$/.test(text)) continue;
-            if (line.includes('t(') || line.includes('{t(')) continue;
-            suspicious.push({ file: full, line: i + 1, snippet: text });
+        // Only text nodes are rendered directly. A nearby t() may translate a sibling.
+        const source = ts.createSourceFile(full, content, ts.ScriptTarget.Latest);
+        function visit(node) {
+          if (ts.isJsxText(node)) {
+            const text = node.text.trim();
+            if (/\p{L}/u.test(text)) {
+              const offset = node.pos + node.text.indexOf(text);
+              const { line } = source.getLineAndCharacterOfPosition(offset);
+              suspicious.push({ file: full, line: line + 1, snippet: text.replace(/\s+/g, ' ') });
+            }
           }
+          ts.forEachChild(node, visit);
         }
+        visit(source);
       }
     }
   }
 
   console.log('\n=== JSX 硬编码文案扫描（启发式） ===');
-  try {
-    walk(srcDir);
-    if (suspicious.length === 0) {
-      console.log('✅ 未发现疑似硬编码文本');
-    } else {
-      console.log(`⚠️  发现疑似硬编码文本 ${suspicious.length} 处，示例前十：`);
-      for (const s of suspicious.slice(0, 10)) {
-        console.log(`- ${s.file}:${s.line} ==> "${s.snippet}"`);
-      }
+  walk(srcDir);
+  if (suspicious.length === 0) {
+    console.log('✅ 未发现疑似硬编码文本');
+  } else {
+    console.log(`⚠️  发现疑似硬编码文本 ${suspicious.length} 处，示例前十：`);
+    for (const s of suspicious.slice(0, 10)) {
+      console.log(`- ${s.file}:${s.line} ==> "${s.snippet}"`);
     }
-  } catch (e) {
-    console.log('扫描过程中出现错误：', e.message);
   }
 }
 
-function main() {
-  validateJSONStructure();
-  scanHardcodedText();
+async function main() {
+  const matches = validateJSONStructure();
+  try {
+    await scanHardcodedText();
+  } catch (e) {
+    console.log('扫描过程中出现错误：', e.message);
+  }
+  if (!matches && process.argv.includes('--strict')) process.exitCode = 1;
 }
 
-main();
+await main();
