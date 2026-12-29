@@ -13,7 +13,6 @@ interface Particle {
 
 const AnimatedBackground: React.FC = () => {
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const animationRef = useRef<number>();
   const particlesRef = useRef<Particle[]>([]);
   const { isDark } = useTheme();
 
@@ -83,9 +82,10 @@ const AnimatedBackground: React.FC = () => {
         for (let j = i + 1; j < particles.length; j++) {
           const dx = particles[i].x - particles[j].x;
           const dy = particles[i].y - particles[j].y;
-          const distance = Math.sqrt(dx * dx + dy * dy);
+          const distanceSquared = dx * dx + dy * dy;
           
-          if (distance < maxDistance) {
+          if (distanceSquared < maxDistance * maxDistance) {
+            const distance = Math.sqrt(distanceSquared);
             const opacity = (1 - distance / maxDistance) * 0.2;
             ctx.save();
             ctx.globalAlpha = opacity;
@@ -127,33 +127,48 @@ const AnimatedBackground: React.FC = () => {
       });
     };
 
-    const animate = () => {
+    let frame: number | undefined;
+    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const draw = () => {
       ctx.clearRect(0, 0, canvas.width, canvas.height);
-      
-      updateParticles();
       drawConnections();
-      
       particlesRef.current.forEach(drawParticle);
-      
-      animationRef.current = requestAnimationFrame(animate);
     };
 
-    resizeCanvas();
-    createParticles();
-    animate();
+    const animate = () => {
+      updateParticles();
+      draw();
+      frame = requestAnimationFrame(animate);
+    };
+
+    const stop = () => {
+      if (frame !== undefined) cancelAnimationFrame(frame);
+      frame = undefined;
+    };
+
+    const syncPlayback = () => {
+      stop();
+      if (document.hidden) return;
+      if (reducedMotion.matches) draw();
+      else animate();
+    };
 
     const handleResize = () => {
       resizeCanvas();
       createParticles();
+      syncPlayback();
     };
 
+    handleResize();
     window.addEventListener('resize', handleResize);
+    reducedMotion.addEventListener('change', syncPlayback);
+    document.addEventListener('visibilitychange', syncPlayback);
 
     return () => {
       window.removeEventListener('resize', handleResize);
-      if (animationRef.current) {
-        cancelAnimationFrame(animationRef.current);
-      }
+      reducedMotion.removeEventListener('change', syncPlayback);
+      document.removeEventListener('visibilitychange', syncPlayback);
+      stop();
     };
   }, [isDark]);
 
